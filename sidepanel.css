@@ -35,8 +35,10 @@ main { padding:14px 13px 30px; }
 .filter { border:0; border-radius:99px; padding:5px 9px; background:transparent; color:var(--chip-text); font-size:10px; }
 .filter.active { background:var(--btn-soft); color:var(--ink); font-weight:700; }
 #itemCount { color:var(--subtle); font-size:10px; }
-.project-filters { display:flex; gap:5px; overflow-x:auto; margin:0 -13px 10px; padding:0 13px 3px; scrollbar-width:none; }
-.project-filters::-webkit-scrollbar { display:none; }
+/* 项目标签自动换行：项目一多，原来挤成一条横向滚动条，
+   后面的项目被挡在屏幕外、点都点不到。改成折行后所有项目一眼可见，
+   行高由内容撑开，下面的网页列表自然往下排（全屏界面用的是 library.css，不受影响）。 */
+.project-filters { display:flex; flex-wrap:wrap; gap:5px; margin:0 -13px 10px; padding:0 13px 3px; }
 .project-filter { flex:0 0 auto; display:flex; align-items:center; gap:5px; max-width:150px; border:1px solid var(--line); border-radius:8px; padding:6px 8px; background:var(--card); color:var(--chip-text); font-size:9.5px; white-space:nowrap; }
 .project-filter:hover { border-color:var(--subtle); color:var(--ink); }
 .project-filter.active { border-color:var(--active-bg); background:var(--active-bg); color:var(--active-text); }
