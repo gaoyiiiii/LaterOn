@@ -67,6 +67,9 @@ const COVERS_KEY = "laterOnCovers";
 const PENDING_KEY = "laterOnPendingBatch";
 // 上次用过的项目：下次弹窗时默认选中它。
 const LAST_PROJECT_KEY = "laterOnLastProjectId";
+// 「标签包」条目：把一整窗标签页打包成一条收藏（kind = "tabs"），
+// 打开时一次性恢复，不按单个网页逐条收藏。普通网页条目没有 kind 字段。
+const BUNDLE_KIND = "tabs";
 
 // translation.css 只需给每个标签页注入一次，避免反复收藏时堆叠重复样式表。
 const injectedCssTabs = new Set();
@@ -128,7 +131,8 @@ function omniboxMatches(items, projects, text) {
   const words = String(text || "").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const projectNames = new Map((projects || []).map((project) => [project.id, project.name]));
   return (items || [])
-    .filter((item) => isWebUrl(item.url) && !(projects || []).some((project) => project.id === item.projectId && project.archived))
+    // 标签包不作为地址栏搜索的结果：它的 url 只是「第一个标签页」，直接开单页会让人误解。
+    .filter((item) => item.kind !== BUNDLE_KIND && isWebUrl(item.url) && !(projects || []).some((project) => project.id === item.projectId && project.archived))
     .map((item) => {
       const title = String(item.title || item.url || "");
       const project = projectNames.get(item.projectId) || "";
@@ -223,6 +227,7 @@ async function recordDiag(patch) {
 // 右键菜单任何时候都能用，作为兜底。
 const MENU_SAVE_ALL = "lateron-save-all-tabs";
 const MENU_SAVE_PAGE = "lateron-save-page";
+const MENU_PACK_WINDOW = "lateron-pack-window";
 let contextMenuRefresh = Promise.resolve();
 
 function setupContextMenus() {
@@ -233,8 +238,8 @@ function setupContextMenus() {
     const stored = await chrome.storage.local.get(SETTINGS_KEY).catch(() => ({}));
     const language = stored[SETTINGS_KEY]?.language === "en" ? "en" : "zh-CN";
     const titles = language === "en"
-      ? { page: "Add this page to LaterOn", all: "Add all tabs in this window to LaterOn" }
-      : { page: "添加此页面到 LaterOn", all: "添加本窗口所有标签页到 LaterOn" };
+      ? { page: "Add this page to LaterOn", all: "Add all tabs in this window to LaterOn", pack: "Pack this window’s tabs & close" }
+      : { page: "添加此页面到 LaterOn", all: "添加本窗口所有标签页到 LaterOn", pack: "打包本窗口标签并关闭" };
     await new Promise((resolve) => {
       try {
         chrome.contextMenus.removeAll(() => {
@@ -254,6 +259,7 @@ function setupContextMenus() {
     };
     create({ id: MENU_SAVE_PAGE, title: titles.page, contexts: ["page", "action"] });
     create({ id: MENU_SAVE_ALL, title: titles.all, contexts: ["page", "action"] });
+    create({ id: MENU_PACK_WINDOW, title: titles.pack, contexts: ["page", "action"] });
   });
   return contextMenuRefresh;
 }
@@ -320,7 +326,9 @@ async function purgeExpiredItemsNow() {
     const cutoff = Date.now() - days * DAY_MS;
     // 没有 doneAt 的（本版本之前就标成已读的老收藏）一律不动，避免升级后误删一片。
     const expiredIds = new Set(
-      items.filter((item) => isDoneItem(item) && Number(item.doneAt) > 0 && Number(item.doneAt) < cutoff)
+      // 标签包（kind = "tabs"）不参与「已读自动清除」：它是一整窗的备份，
+      // 要由用户自己手动删除，避免 30 天后连整组标签页一起被清掉。
+      items.filter((item) => item.kind !== BUNDLE_KIND && isDoneItem(item) && Number(item.doneAt) > 0 && Number(item.doneAt) < cutoff)
         .map((item) => item.id)
     );
     if (!expiredIds.size) return 0;
@@ -366,6 +374,9 @@ chrome.storage.onChanged?.addListener((changes, area) => {
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === MENU_SAVE_ALL) {
     saveAllTabsInWindow("menu").catch((error) => reportFailure(error));
+  } else if (info.menuItemId === MENU_PACK_WINDOW && tab?.id) {
+    // 打包成「一条标签包」：先弹确认框，确认后才收藏并关闭标签。
+    openPackConfirm(tab).catch((error) => reportFailure(error));
   } else if (info.menuItemId === MENU_SAVE_PAGE && tab?.id) {
     quickSave(tab, "menu").catch((error) => reportFailure(error));
   }
@@ -379,7 +390,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // 这里放在脚本启动时执行，并用标记位保证只真正清理一次。
 ensureLegacyCleanup().catch(() => {});
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "MUTATE_ITEMS") {
     mutateItems(message)
       .then(sendResponse)
@@ -426,6 +437,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     createProject(message.name)
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+  // 网页里的「打包本窗口」确认框点了确认：真正执行打包并关闭本窗口标签。
+  if (message.type === "CONFIRM_PACK_WINDOW") {
+    confirmPackWindow(sender?.tab?.windowId)
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
+    return true;
+  }
+  // 标签包卡片上的「恢复全部标签」。
+  if (message.type === "RESTORE_BUNDLE") {
+    restoreBundle(message.id, sender)
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
     return true;
   }
   // 弹窗 / 侧栏要显示「当前网页」的标题封面摘要时，统一由后台来抓。
@@ -883,6 +908,193 @@ async function saveAllTabsInWindow(source = "shortcut") {
     await showActionError();
     return { ok: false, added: 0, duplicated: 0 };
   }
+}
+
+// ── 标签包：把整个窗口的标签页打包成一条收藏 ────────────────
+// 和「添加本窗口所有标签页」不同：那是逐页收藏（几十张卡片），这里是「打成一份」，
+// LaterOn 里只多出一张卡片，点「恢复全部标签」再一次性开回来。
+const PACK_PAYLOAD_NODE_ID = "lateron-pack-payload-data";
+const PACK_CONFIRM_HOST_ID = "lateron-pack-confirm";
+
+function packDateLabel(date = new Date()) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// 同一天的第几包：扫已有标签包的标题（YYYY-MM-DD-NN），取最大编号 +1。
+function nextBundleTitle(items, dateLabel) {
+  const prefix = `${dateLabel}-`;
+  let max = 0;
+  for (const item of items || []) {
+    if (item.kind !== BUNDLE_KIND) continue;
+    const title = String(item.title || "");
+    if (!title.startsWith(prefix)) continue;
+    const serial = Number(title.slice(prefix.length));
+    if (Number.isInteger(serial) && serial > max) max = serial;
+  }
+  return `${prefix}${String(max + 1).padStart(2, "0")}`;
+}
+
+// 标签包的摘要：数量 + 前几个站点，让它没打开时也能一眼看出这包是什么。
+function describeBundleTabs(tabs, en) {
+  const hosts = [];
+  for (const tab of tabs || []) {
+    let host = "";
+    try { host = new URL(tab.url).hostname.replace(/^www\./i, ""); } catch { host = ""; }
+    if (host && !hosts.includes(host)) hosts.push(host);
+    if (hosts.length >= 4) break;
+  }
+  const head = en ? `${tabs.length} tabs` : `${tabs.length} 个标签页`;
+  return hosts.length ? `${head} · ${hosts.join(" · ")}` : head;
+}
+
+// 右键菜单：先在当前网页里弹确认浮层，确认后才真正打包 + 关标签。
+async function openPackConfirm(tab) {
+  if (!tab?.id || !isWebUrl(tab.url)) {
+    await showActionError();
+    return;
+  }
+  const en = await usesEnglish();
+  const all = await chrome.tabs.query({ windowId: tab.windowId });
+  const webTabs = all.filter((entry) => isWebUrl(entry.url));
+  if (!webTabs.length) {
+    await showActionError();
+    await showPagePills(tab.id, [en ? "No pages in this window can be packed" : "当前窗口没有可打包的网页"]).catch(() => {});
+    return;
+  }
+  const dateLabel = packDateLabel();
+  const stored = await chrome.storage.local.get([STORAGE_KEY, SETTINGS_KEY]);
+  const settings = stored[SETTINGS_KEY] || {};
+  const bundleTitle = nextBundleTitle(stored[STORAGE_KEY] || [], dateLabel);
+  const payload = {
+    theme: settings.theme || "light",
+    language: settings.language === "en" ? "en" : "zh-CN",
+    count: webTabs.length,
+    bundleTitle,
+    projectName: dateLabel,
+    title: en ? "Pack this window’s tabs?" : "打包本窗口的标签？",
+    body: en
+      ? `This window has ${webTabs.length} web tabs. They’ll be packed as “${bundleTitle}” into project “${dateLabel}”. After packing, these tabs will be closed and one new home page will remain. Unsaved page content will be lost.`
+      : `本窗口共有 ${webTabs.length} 个网页标签，将打包为「${bundleTitle}」，放进项目「${dateLabel}」。打包后会关闭这些标签、只留一个新主页；页面里没保存的内容会丢失。`,
+    okText: en ? "Pack & close" : "打包并关闭",
+    cancelText: en ? "Cancel" : "取消"
+  };
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (value, id) => {
+        document.getElementById(id)?.remove();
+        const node = document.createElement("script");
+        node.id = id;
+        node.type = "application/json";
+        node.textContent = JSON.stringify(value);
+        document.documentElement.appendChild(node);
+      },
+      args: [payload, PACK_PAYLOAD_NODE_ID]
+    });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content-pack-confirm.js"] });
+  } catch (error) {
+    await recordDiag({ lastStage: "打包确认框未打开", lastError: String(error?.message || error), lastErrorAt: Date.now() }).catch(() => {});
+    await showActionError();
+  }
+}
+
+// 确认后真正执行：建日期项目 → 存一条标签包 → 开新主页 → 关掉其余标签。
+async function confirmPackWindow(windowId) {
+  const en = await usesEnglish();
+  if (windowId == null) return { ok: false, error: en ? "No window" : "没有可用窗口" };
+  const all = await chrome.tabs.query({ windowId });
+  const webTabs = all.filter((entry) => isWebUrl(entry.url));
+  if (!webTabs.length) return { ok: false, error: en ? "No pages to pack" : "没有可打包的网页" };
+
+  const dateLabel = packDateLabel();
+  const projectResult = await createProject(dateLabel).catch(() => null);
+  const project = projectResult?.project || null;
+  const tabsData = webTabs.map((entry) => ({
+    url: entry.url,
+    title: entry.title || entry.url,
+    favicon: entry.favIconUrl || ""
+  }));
+  const stored = await chrome.storage.local.get(STORAGE_KEY);
+  const bundleTitle = nextBundleTitle(stored[STORAGE_KEY] || [], dateLabel);
+  const first = tabsData[0] || {};
+  const item = {
+    id: crypto.randomUUID(),
+    kind: BUNDLE_KIND,
+    title: bundleTitle,
+    description: describeBundleTabs(tabsData, en),
+    image: "",
+    favicon: first.favicon || "",
+    source: en ? "Tab set" : "标签包",
+    url: first.url || "",
+    tabs: tabsData,
+    projectId: project?.id || null,
+    savedAt: Date.now(),
+    status: "unread",
+    read: false
+  };
+  await queueItemWrite(async () => {
+    const latest = await chrome.storage.local.get(STORAGE_KEY);
+    const items = latest[STORAGE_KEY] || [];
+    items.unshift(item);
+    await chrome.storage.local.set({ [STORAGE_KEY]: items });
+  });
+
+  // 先开一个空白新标签（夸克主页），再关掉其余标签。顺序反了会把窗口一起关掉。
+  let freshTab = null;
+  try {
+    freshTab = await chrome.tabs.create({ windowId, active: true });
+  } catch {
+    // 新标签没开出来就绝不关标签：数据已经存好，用户自己关也行。
+    return { ok: true, partial: true, title: bundleTitle, count: tabsData.length, projectName: dateLabel };
+  }
+  const remaining = await chrome.tabs.query({ windowId });
+  const toClose = remaining.filter((entry) => entry.id !== freshTab.id).map((entry) => entry.id);
+  if (toClose.length) await chrome.tabs.remove(toClose).catch(() => {});
+  await showActionFeedback("✓", "#2d7a4f", 2000);
+  await recordDiag({
+    lastStage: "已打包标签包",
+    lastTrigger: "packWindow",
+    lastTabCount: tabsData.length,
+    lastResultAt: Date.now()
+  }).catch(() => {});
+  return { ok: true, title: bundleTitle, count: tabsData.length, projectName: dateLabel };
+}
+
+// 标签包卡片上的「恢复全部标签」：把包里的网页在当前窗口后台打开，
+// 已经打开的直接跳过，不重复开。
+async function restoreBundle(itemId, sender) {
+  const stored = await chrome.storage.local.get(STORAGE_KEY);
+  const item = (stored[STORAGE_KEY] || []).find((entry) => entry.id === itemId);
+  if (!item || item.kind !== BUNDLE_KIND) return { ok: false, error: "Not a tab set" };
+
+  let windowId = sender?.tab?.windowId;
+  if (windowId == null) {
+    try { windowId = (await chrome.windows.getLastFocused({ windowTypes: ["normal"] }))?.id; } catch {}
+  }
+  if (windowId == null) {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    windowId = active?.windowId;
+  }
+  if (windowId == null) return { ok: false, error: "No window" };
+
+  const openTabs = await chrome.tabs.query({ windowId });
+  const openUrls = new Set(openTabs.map((entry) => normalizeUrl(entry.url || "")));
+  let opened = 0;
+  let skipped = 0;
+  for (const entry of item.tabs || []) {
+    if (!isWebUrl(entry.url)) { skipped += 1; continue; }
+    const key = normalizeUrl(entry.url);
+    if (openUrls.has(key)) { skipped += 1; continue; }
+    try {
+      await chrome.tabs.create({ windowId, url: entry.url, active: false });
+      openUrls.add(key);
+      opened += 1;
+    } catch {
+      skipped += 1;
+    }
+  }
+  return { ok: true, opened, skipped, title: item.title };
 }
 
 // 设置里「收藏单篇前先选项目」有没有打开。

@@ -3,6 +3,8 @@ const PROJECTS_KEY = "laterOnProjects";
 const ACTIVE_PROJECT_KEY = "laterOnActiveProject";
 const SETTINGS_KEY = "laterOnSettings";
 const tr = (key, vars) => window.LaterOnI18n?.t(key, vars) || key;
+// 「标签包」条目的 kind：一整窗标签页打包成一条，不是单个网页。
+const BUNDLE_KIND = "tabs";
 // 与全屏界面共享的「当前正在读哪篇」标记（详见 library.js 的注释）。
 const CURRENT_ITEM_KEY = "laterOnCurrentItem";
 // 与全屏界面共享的「当前筛到哪一档」（全部 / 未读 / 已读）：一边切，另一边跟着切。
@@ -646,7 +648,16 @@ list.addEventListener("click", (event) => {
   if (event.target.closest(".delete")) deleteItem(item.id);
   else if (event.target.closest(".edit")) editItem(item);
   else if (event.target.closest(".read-toggle")) updateItem(item.id, { status: nextStatus(item.status) });
-  else if (event.target.closest(".open-item")) {
+  else if (event.target.closest(".bundle-restore")) {
+    event.preventDefault();
+    restoreBundleItem(item);
+  } else if (event.target.closest(".open-item")) {
+    // 标签包：点卡片/封面 = 一次性把整包标签恢复到当前窗口。
+    if (item.kind === BUNDLE_KIND) {
+      event.preventDefault();
+      restoreBundleItem(item);
+      return;
+    }
     // 这是一个真实链接：⌘/Ctrl/Shift 点击交还给浏览器，保留标准的新标签页/新窗口行为。
     // 普通左键也不会覆盖当前网页：LaterOn 先复用已打开标签，否则新建前台标签页。
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -851,7 +862,7 @@ list.addEventListener("contextmenu", (event) => {
   const article = link?.closest(".item");
   if (!article) return;
   const item = items.find((entry) => entry.id === article.dataset.id);
-  if (!item || !safeTarget(item.url)) return;
+  if (!item || (item.kind !== BUNDLE_KIND && !safeTarget(item.url))) return;
   // 侧栏卡片的封面和文字都属于同一个网页入口。用自己的菜单取代浏览器针对
   // “选中文字 / 单独图片”的菜单，避免出现复制图片、查询文字等无关动作。
   event.preventDefault();
@@ -870,7 +881,9 @@ function showItemContextMenu(item, x, y) {
   menu.className = "folder-menu";
   menu.setAttribute("role", "menu");
   menu.append(
-    sidepanelMenuItem(tr("openInNewTab"), "open", () => openItemInNewTab(item)),
+    item.kind === BUNDLE_KIND
+      ? sidepanelMenuItem(tr("bundleRestore"), "open", () => restoreBundleItem(item))
+      : sidepanelMenuItem(tr("openInNewTab"), "open", () => openItemInNewTab(item)),
     sidepanelMenuItem(tr("itemEdit"), "pencil", () => editItem(item)),
     sidepanelMenuItem(tr("delete"), "trash", () => deleteItem(item.id), true)
   );
@@ -920,6 +933,19 @@ async function openItemInNewTab(item) {
     await chrome.tabs.create({ url: target, active: false });
   } catch {
     status.textContent = tr("invalidItemUrl");
+  }
+}
+
+// 标签包：请求后台把整包网页在当前窗口后台打开（已打开的会跳过）。
+async function restoreBundleItem(item) {
+  status.textContent = tr("bundleRestoring");
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "RESTORE_BUNDLE", id: item.id });
+    if (!response?.ok) { status.textContent = tr("operationFailed"); return; }
+    const skipped = Number(response.skipped) > 0 ? tr("bundleRestoreSkipped", { skipped: response.skipped }) : "";
+    status.textContent = tr("bundleRestored", { opened: response.opened || 0 }) + skipped;
+  } catch {
+    status.textContent = tr("operationFailed");
   }
 }
 
@@ -1318,10 +1344,12 @@ function applyThumb(article, item) {
 function createItem(item) {
   const fragment = template.content.cloneNode(true);
   const article = fragment.querySelector(".item");
+  const isBundle = item.kind === BUNDLE_KIND;
   article.dataset.id = item.id;
   article.draggable = true;
+  article.classList.toggle("is-bundle", isBundle);
   const openLink = fragment.querySelector(".open-item");
-  openLink.href = safeTarget(item.url) || "#";
+  openLink.href = isBundle ? "#" : (safeTarget(item.url) || "#");
   fragment.querySelector("h2").textContent = item.title;
   setText(fragment.querySelector(".description"), item.description);
   fragment.querySelector(".source").textContent = item.source;
@@ -1339,6 +1367,15 @@ function createItem(item) {
     readToggle.setAttribute("aria-label", readToggleLabel(item.status));
     readToggle.title = readToggleLabel(item.status);
   }
+  if (isBundle) {
+    // 标签包不按「单篇已读」管理：去掉标已读按钮，换成「恢复全部标签」。
+    readToggle?.remove();
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.className = "bundle-restore";
+    restore.textContent = tr("bundleRestore");
+    fragment.querySelector(".copy")?.append(restore);
+  }
   return article;
 }
 
@@ -1355,7 +1392,9 @@ function updateItemCard(article, item) {
   // 卡片 DOM 是复用的，不同步的话改完标题/摘要会一直显示旧文字。
   setText(article.querySelector("h2"), item.title);
   setText(article.querySelector(".description"), item.description);
-  article.querySelector(".open-item").href = safeTarget(item.url) || "#";
+  const openLink = article.querySelector(".open-item");
+  if (openLink) openLink.href = item.kind === BUNDLE_KIND ? "#" : (safeTarget(item.url) || "#");
+  article.classList.toggle("is-bundle", item.kind === BUNDLE_KIND);
   applyThumb(article, item);
 }
 
