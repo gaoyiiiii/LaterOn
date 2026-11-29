@@ -77,6 +77,8 @@ const boardTemplate = document.querySelector("#boardTemplate");
 const searchInput = document.querySelector("#searchInput");
 const sortSelect = document.querySelector("#sortSelect");
 const toast = document.querySelector("#toast");
+// 「标签包」条目的 kind：一整窗标签页打包成一条，不是单个网页。
+const BUNDLE_KIND = "tabs";
 const tr = (key, vars) => {
   if (window.LaterOnI18n?.t) return window.LaterOnI18n.t(key, vars);
   const fallback = {
@@ -437,14 +439,24 @@ grid.addEventListener("click", (event) => {
     toggleSelect(item.id, card);
     return;
   }
-  if (event.target.closest(".read-toggle")) updateItem(item.id, { status: nextStatus(item.status) });
+  if (event.target.closest(".bundle-restore")) {
+    event.preventDefault();
+    restoreBundleItem(item);
+  } else if (event.target.closest(".read-toggle")) updateItem(item.id, { status: nextStatus(item.status) });
   else if (event.target.closest(".delete")) deleteItem(item.id);
   else if (event.target.closest(".edit")) editItem(item);
-  else if (event.target.closest(".title-link, .cover-link")) openItem(event, item);
+  else if (event.target.closest(".title-link, .cover-link")) {
+    // 标签包没有单篇原文：点封面或标题 = 恢复整包标签。
+    if (item.kind === BUNDLE_KIND) { event.preventDefault(); restoreBundleItem(item); }
+    else openItem(event, item);
+  }
   // 来源、摘要和卡片留白也是用户自然会点的区域。卡片本身又能拖拽，
   // 如果这些位置只显示操作光标却没有反应，就会形成误导性死区。
   // 排除所有真正的交互控件后，其余卡片区域统一按“打开文章”处理。
-  else if (!event.target.closest("button, select, input, label, a")) openItem(event, item);
+  else if (!event.target.closest("button, select, input, label, a")) {
+    if (item.kind === BUNDLE_KIND) restoreBundleItem(item);
+    else openItem(event, item);
+  }
 });
 grid.addEventListener("change", (event) => {
   if (selectMode) {
@@ -1403,9 +1415,13 @@ function createCard(item) {
   const projectSelect = fragment.querySelector(".project-select");
   card.dataset.id = item.id;
   card.draggable = true;
+  const isBundle = item.kind === BUNDLE_KIND;
+  card.classList.toggle("is-bundle", isBundle);
   // 导入文件属于不可信输入。修饰键点击会绕过 openItem() 的 JS 校验、直接走 href，
   // 因此 DOM 本身也只能放 http/https，不能把 javascript: 等协议留给浏览器执行。
-  coverLink.href = titleLink.href = safeTarget(item.url) || "#";
+  // 标签包没有单篇原文，href 留空，点卡片走「恢复全部标签」。
+  const href = isBundle ? "#" : (safeTarget(item.url) || "#");
+  coverLink.href = titleLink.href = href;
   setText(fragment.querySelector(".title-link h2"), item.title);
   setText(fragment.querySelector(".description"), IS_EMPTY_SUMMARY.test(item.description) ? tr("noDescription") : item.description);
   fragment.querySelector(".source-name").textContent = item.source;
@@ -1417,6 +1433,23 @@ function createCard(item) {
   card.classList.toggle("is-reading", item.status === "reading");
   readToggle.textContent = readToggleLabel(item.status);
   readToggle.setAttribute("aria-label", readToggleLabel(item.status));
+  if (isBundle) {
+    // 标签包不按「单篇已读」管理：去掉标已读，封面角标显示标签数，
+    // 底部加「恢复全部标签」按钮。
+    readToggle.remove();
+    const cover = card.querySelector(".cover");
+    if (cover) {
+      const badge = document.createElement("span");
+      badge.className = "bundle-count";
+      badge.textContent = tr("bundleTabs", { n: (item.tabs || []).length });
+      cover.append(badge);
+    }
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.className = "bundle-restore";
+    restore.textContent = tr("bundleRestore");
+    card.querySelector("footer")?.prepend(restore);
+  }
   fillProjectSelect(projectSelect, item.projectId || "");
   card.classList.toggle("selected", selectedIds.has(item.id));
   const check = card.querySelector(".select-check");
@@ -1448,7 +1481,7 @@ function updateCard(card, item) {
   // 不同步的话，改完标题、或重复收藏抓到更好的信息，卡片上会一直是旧文字。
   setText(card.querySelector(".title-link h2"), item.title);
   setText(card.querySelector(".description"), IS_EMPTY_SUMMARY.test(item.description) ? tr("noDescription") : item.description);
-  const target = safeTarget(item.url) || "#";
+  const target = item.kind === BUNDLE_KIND ? "#" : (safeTarget(item.url) || "#");
   const titleLink = card.querySelector(".title-link");
   const coverLink = card.querySelector(".cover-link");
   if (titleLink?.getAttribute("href") !== target) titleLink.href = target;
@@ -2089,7 +2122,9 @@ function openItemMenu(itemId, x, y) {
   // 「标为已读」和「移动到项目」在卡片上本来就有明显的按钮，不重复占用右键菜单。
   menu.append(
     title,
-    menuItem(tr("itemOpen"), "open", () => openItemInNewTab(item)),
+    item.kind === BUNDLE_KIND
+      ? menuItem(tr("bundleRestore"), "open", () => restoreBundleItem(item))
+      : menuItem(tr("itemOpen"), "open", () => openItemInNewTab(item)),
     menuItem(tr("itemEdit"), "pencil", () => editItem(item)),
     menuItem(picked ? tr("itemDeselect") : tr("itemSelect"), picked ? "deselect" : "multi", () => startMultiSelect(item.id, card, !picked)),
     menuItem(tr("delete"), "trash", () => deleteItem(item.id), true)
@@ -2104,6 +2139,19 @@ async function openItemInNewTab(item) {
   const target = safeTarget(item.url);
   if (!target) { showToast(tr("invalidUrlShort")); return; }
   await chrome.tabs.create({ url: target, active: false, openerTabId: libraryTabId || undefined });
+}
+
+// 标签包：请求后台把整包网页在当前窗口后台打开（已打开的会跳过）。
+async function restoreBundleItem(item) {
+  showToast(tr("bundleRestoring"));
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "RESTORE_BUNDLE", id: item.id });
+    if (!response?.ok) { showToast(tr("packFailed")); return; }
+    const skipped = Number(response.skipped) > 0 ? tr("bundleRestoreSkipped", { skipped: response.skipped }) : "";
+    showToast(tr("bundleRestored", { opened: response.opened || 0 }) + skipped);
+  } catch {
+    showToast(tr("packFailed"));
+  }
 }
 
 // 菜单贴边时自动往回收，保证整块完整可见（项目菜单和收藏菜单共用）。

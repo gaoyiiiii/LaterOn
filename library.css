@@ -602,3 +602,11 @@ footer { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-it
 .bulk-project svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: .72; }
 
 .sidebar-setting.active { background: var(--glass-strong); color: var(--ink); }
+
+/* ── 标签包卡片（一整窗标签打包成一条） ───────────────────── */
+.card.is-bundle .cover { position: relative; background: linear-gradient(140deg,#ff8a5c,#ff5c35); }
+.card.is-bundle .cover-placeholder { background: transparent; }
+.bundle-count { position: absolute; z-index: 3; right: 10px; top: 10px; border-radius: 99px; padding: 3px 9px; background: rgba(255,255,255,.94); color: #e2552f; font-size: 11px; font-weight: 800; box-shadow: 0 2px 8px rgba(0,0,0,.12); }
+.card.is-bundle .read-toggle { display: none; }
+.bundle-restore { display: inline-flex; align-items: center; border: 1px solid rgba(255,92,53,.45); border-radius: 8px; padding: 5px 9px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 750; }
+.bundle-restore:hover { border-color: var(--accent); background: var(--accent); color: #fff; }

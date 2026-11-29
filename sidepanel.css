@@ -247,3 +247,10 @@ body.booting #appBody { display:none; }
   .item:hover .meta time, .item:hover .meta .dot { opacity:1; }
   .delete { right:9px; }
 }
+
+/* ── 标签包卡片（一整窗标签打包成一条） ───────────────────── */
+.item.is-bundle { border-color: rgba(255,92,53,.32); }
+.item.is-bundle .thumb { background: linear-gradient(140deg,#ff8a5c,#ff5c35); }
+.item.is-bundle .read-toggle { display: none; }
+.bundle-restore { display: inline-flex; align-items: center; border: 1px solid rgba(255,92,53,.45); border-radius: 8px; padding: 6px 10px; margin-top: 8px; background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 750; }
+.bundle-restore:hover { border-color: var(--accent); background: var(--accent); color: #fff; }

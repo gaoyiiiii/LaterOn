@@ -129,6 +129,9 @@
       projectUpdated: "“{name}”已更新：{changes}", projectChangesSaved: "{changes}已保存",
       openRegularPage: "请先打开一个普通网页后再试", unnamedProject: "这个类目", genericProject: "项目",
       movedToPosition: "已把“{name}”移到第 {n} 个", movedIntoProject: "已移入“{name}”", newProjectHint: "创建后会直接进入这个项目。",
+      bundleSource: "标签包", bundleTabs: "{n} 个标签页", bundleRestore: "恢复全部标签",
+      bundleRestoring: "正在恢复标签页…", bundleRestored: "已恢复 {opened} 个标签页", bundleRestoreSkipped: "，跳过 {skipped} 个（已打开或无法打开）",
+      packMenu: "打包本窗口标签并关闭", packEmpty: "当前窗口没有可打包的网页", packFailed: "打包失败，请重试",
     },
     en: {
       unread: "Unread", read: "Read", all: "All", allProjects: "All content", allProjectsOverview: "All projects", inbox: "Inbox",
@@ -255,6 +258,9 @@
       projectUpdated: "Updated “{name}”: {changes}", projectChangesSaved: "Saved: {changes}",
       openRegularPage: "Open a regular web page and try again", unnamedProject: "this project", genericProject: "Project",
       movedToPosition: "Moved “{name}” to position {n}", movedIntoProject: "Moved into “{name}”", newProjectHint: "You’ll enter the new project as soon as it is created.",
+      bundleSource: "Tab set", bundleTabs: "{n} tabs", bundleRestore: "Restore all tabs",
+      bundleRestoring: "Restoring tabs…", bundleRestored: "Restored {opened} tabs", bundleRestoreSkipped: ", skipped {skipped} (already open or unavailable)",
+      packMenu: "Pack this window’s tabs & close", packEmpty: "No pages in this window can be packed", packFailed: "Packing failed. Try again.",
     }
   };
   let language = "zh-CN";
